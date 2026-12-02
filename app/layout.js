@@ -11,9 +11,9 @@ import { Analytics } from "@vercel/analytics/next"
 // GraphQL Queries
 import { logoQuery } from "@/gql-queries/logo";
 // Components
-import NavigationMenu from "@/components/navigation/server/navigation";
 import CartProvider from '@/components/products/client/cart-provider';
 import Footer from "@/components/footer/server/footer";
+import Navigation from "@/components/navigation/Navigation";
 
 const leagueSpartan = League_Spartan({
   variable: "--font-league-spartan",
@@ -57,7 +57,7 @@ export default async function RootLayout({ children }) {
       </head>
       <body className={`font-sans`}>
         <Analytics />
-        <NavigationMenu />
+        <Navigation />
         <CartProvider />
         <main> 
           {children}
