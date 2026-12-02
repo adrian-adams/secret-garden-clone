@@ -84,6 +84,7 @@
     --color-red-400: #ff6568;
     --color-red-500: #fb2c36;
     --color-red-800: #9f0712;
+    --color-orange-400: #ff8b1a;
     --color-green-900: #0d542b;
     --color-green-950: #032e15;
     --color-gray-200: #e5e7eb;
@@ -135,6 +136,8 @@
     --default-transition-timing-function: cubic-bezier(.4, 0, .2, 1);
     --default-font-family: var(--font-league-spartan);
     --default-mono-font-family: var(--font-mono);
+    --color-sg-200: #f1eeda;
+    --color-sg-900: #0f342d;
   }
 
   @supports (color: lab(0% 0 0)) {
@@ -142,6 +145,7 @@
       --color-red-400: lab(63.7053% 60.7449 31.3109);
       --color-red-500: lab(55.4814% 75.0732 48.8528);
       --color-red-800: lab(33.7174% 55.8993 41.0293);
+      --color-orange-400: lab(70.0429% 42.5156 75.8207);
       --color-green-900: lab(30.797% -29.6927 17.382);
       --color-green-950: lab(15.6845% -20.4225 11.7249);
       --color-gray-200: lab(91.6229% -.159085 -2.26791);
@@ -508,7 +512,62 @@
   }
 }
 
-@layer components;
+@layer components {
+  .nav-link {
+    cursor: pointer;
+    padding-inline: calc(var(--spacing) * 3);
+    padding-block: calc(var(--spacing) * 2);
+    font-size: var(--text-2xl);
+    line-height: var(--tw-leading, var(--text-2xl--line-height));
+    position: relative;
+  }
+
+  .nav-link:after {
+    content: var(--tw-content);
+    content: var(--tw-content);
+    bottom: calc(var(--spacing) * -1);
+    content: var(--tw-content);
+    left: calc(var(--spacing) * 0);
+    content: var(--tw-content);
+    height: calc(var(--spacing) * .5);
+    content: var(--tw-content);
+    content: var(--tw-content);
+    transform-origin: center;
+    content: var(--tw-content);
+    --tw-scale-x: 0%;
+    width: 100%;
+    scale: var(--tw-scale-x) var(--tw-scale-y);
+    content: var(--tw-content);
+    background-color: var(--sg-green);
+    content: var(--tw-content);
+    transition-property: all;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+    content: var(--tw-content);
+    --tw-duration: .2s;
+    content: var(--tw-content);
+    --tw-ease: var(--ease-out);
+    transition-duration: .2s;
+    transition-timing-function: var(--ease-out);
+    --tw-content: "";
+    content: var(--tw-content);
+    position: absolute;
+  }
+
+  @media (hover: hover) {
+    .nav-link:hover:after {
+      content: var(--tw-content);
+      --tw-scale-x: 90%;
+      scale: var(--tw-scale-x) var(--tw-scale-y);
+    }
+  }
+
+  .nav-active-link {
+    border-radius: calc(var(--radius)  + 4px);
+    background-color: var(--color-sg-900);
+    color: var(--color-white);
+  }
+}
 
 @layer utilities {
   .\@container\/card-header {
@@ -1008,6 +1067,10 @@
 
   .w-18 {
     width: calc(var(--spacing) * 18);
+  }
+
+  .w-25 {
+    width: calc(var(--spacing) * 25);
   }
 
   .w-50 {
@@ -1559,6 +1622,10 @@
     background-color: var(--secondary);
   }
 
+  .bg-sg-200 {
+    background-color: var(--color-sg-200);
+  }
+
   .bg-transparent {
     background-color: #0000;
   }
@@ -1578,6 +1645,10 @@
 
   .bg-center {
     background-position: center;
+  }
+
+  .stroke-sg-900 {
+    stroke: var(--color-sg-900);
   }
 
   .object-contain {
@@ -1944,6 +2015,10 @@
     color: var(--muted-foreground);
   }
 
+  .text-orange-400 {
+    color: var(--color-orange-400);
+  }
+
   .text-popover-foreground {
     color: var(--popover-foreground);
   }
@@ -1984,12 +2059,20 @@
     text-transform: uppercase;
   }
 
+  .no-underline {
+    text-decoration-line: none;
+  }
+
   .underline {
     text-decoration-line: underline;
   }
 
   .underline-offset-4 {
     text-underline-offset: 4px;
+  }
+
+  .underline-offset-6 {
+    text-underline-offset: 6px;
   }
 
   .opacity-0 {
@@ -2057,6 +2140,11 @@
   .outline {
     outline-style: var(--tw-outline-style);
     outline-width: 1px;
+  }
+
+  .blur {
+    --tw-blur: blur(8px);
+    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
   }
 
   .filter {
@@ -3142,8 +3230,8 @@
     right: calc(var(--spacing) * 0);
   }
 
-  .data-\[vaul-drawer-direction\=right\]\:w-12\/12[data-vaul-drawer-direction="right"] {
-    width: 100%;
+  .data-\[vaul-drawer-direction\=right\]\:w-3\/4[data-vaul-drawer-direction="right"] {
+    width: 75%;
   }
 
   .data-\[vaul-drawer-direction\=right\]\:border-l[data-vaul-drawer-direction="right"] {
@@ -3244,8 +3332,8 @@
   }
 
   @media (min-width: 40rem) {
-    .data-\[vaul-drawer-direction\=right\]\:sm\:w-10\/12[data-vaul-drawer-direction="right"] {
-      width: 83.3333%;
+    .data-\[vaul-drawer-direction\=right\]\:sm\:max-w-sm[data-vaul-drawer-direction="right"] {
+      max-width: var(--container-sm);
     }
   }
 
@@ -3379,6 +3467,12 @@
   @media (min-width: 48rem) {
     .md\:w-8\/12 {
       width: 66.6667%;
+    }
+  }
+
+  @media (min-width: 48rem) {
+    .md\:w-40 {
+      width: calc(var(--spacing) * 40);
     }
   }
 
@@ -3574,6 +3668,20 @@
   }
 
   @media (min-width: 48rem) {
+    .md\:before\:pe-2:before {
+      content: var(--tw-content);
+      padding-inline-end: calc(var(--spacing) * 2);
+    }
+  }
+
+  @media (min-width: 48rem) {
+    .md\:before\:content-\[\"\|\"\]:before {
+      --tw-content: "|";
+      content: var(--tw-content);
+    }
+  }
+
+  @media (min-width: 48rem) {
     .md\:after\:absolute:after {
       content: var(--tw-content);
       position: absolute;
@@ -3667,12 +3775,6 @@
     }
   }
 
-  @media (min-width: 64rem) {
-    .data-\[vaul-drawer-direction\=right\]\:lg\:w-8\/12[data-vaul-drawer-direction="right"] {
-      width: 66.6667%;
-    }
-  }
-
   @media (min-width: 80rem) {
     .xl\:h-70 {
       height: calc(var(--spacing) * 70);
@@ -3682,12 +3784,6 @@
   @media (min-width: 80rem) {
     .xl\:grid-cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  @media (min-width: 80rem) {
-    .data-\[vaul-drawer-direction\=right\]\:xl\:w-6\/12[data-vaul-drawer-direction="right"] {
-      width: 50%;
     }
   }
 

@@ -274,6 +274,15 @@ const createParseClassName = (config)=>{
             else if (currentCharacter === ']') bracketDepth--;
             else if (currentCharacter === '(') parenDepth++;
             else if (currentCharacter === ')') parenDepth--;
+            else if (currentCharacter === '\\') index++;
+            else if (currentCharacter === '"' || currentCharacter === "'") {
+                // Quoted delimiters do not affect nesting or separate modifiers.
+                while(++index < len){
+                    const quotedCharacter = className[index];
+                    if (quotedCharacter === '\\') index++;
+                    else if (quotedCharacter === currentCharacter) break;
+                }
+            }
         }
         const baseClassNameWithImportantModifier = modifiers.length === 0 ? className : className.slice(modifierStart);
         // Inline important modifier check
@@ -289,7 +298,13 @@ const createParseClassName = (config)=>{
             baseClassName = baseClassNameWithImportantModifier.slice(1);
             hasImportantModifier = true;
         }
-        const maybePostfixModifierPosition = postfixModifierPosition && postfixModifierPosition > modifierStart ? postfixModifierPosition - modifierStart : undefined;
+        // `maybePostfixModifierPosition` is relative to `baseClassName`, so it must be shifted by
+        // however much the important modifier shortened the name. A leading `!` is removed from
+        // the front, which moves every following index down by one; the position was measured
+        // against `baseClassNameWithImportantModifier`, so without this correction `!text-lg/7`
+        // reports 8 instead of 7 and consumers slice `"text-lg/"`, matching no class group.
+        const importantModifierOffset = hasImportantModifier && baseClassNameWithImportantModifier.startsWith(IMPORTANT_MODIFIER) ? IMPORTANT_MODIFIER.length : 0;
+        const maybePostfixModifierPosition = postfixModifierPosition && postfixModifierPosition > modifierStart ? postfixModifierPosition - modifierStart - importantModifierOffset : undefined;
         return createResultObject(modifiers, hasImportantModifier, baseClassName, maybePostfixModifierPosition);
     };
     if (prefix) {
@@ -351,11 +366,22 @@ const createConfigUtils = (config)=>({
         cache: createLruCache(config.cacheSize),
         parseClassName: createParseClassName(config),
         sortModifiers: createSortModifiers(config),
+        postfixLookupClassGroupIds: createPostfixLookupClassGroupIds(config),
         ...createClassGroupUtils(config)
     });
+const createPostfixLookupClassGroupIds = (config)=>{
+    const lookup = Object.create(null);
+    const classGroupIds = config.postfixLookupClassGroups;
+    if (classGroupIds) {
+        for(let i = 0; i < classGroupIds.length; i++){
+            lookup[classGroupIds[i]] = true;
+        }
+    }
+    return lookup;
+};
 const SPLIT_CLASSES_REGEX = /\s+/;
 const mergeClassList = (classList, configUtils)=>{
-    const { parseClassName, getClassGroupId, getConflictingClassGroupIds, sortModifiers } = configUtils;
+    const { parseClassName, getClassGroupId, getConflictingClassGroupIds, sortModifiers, postfixLookupClassGroupIds } = configUtils;
     /**
    * Set of classGroupIds in following format:
    * `{importantModifier}{variantModifiers}{classGroupId}`
@@ -373,7 +399,18 @@ const mergeClassList = (classList, configUtils)=>{
             continue;
         }
         let hasPostfixModifier = !!maybePostfixModifierPosition;
-        let classGroupId = getClassGroupId(hasPostfixModifier ? baseClassName.substring(0, maybePostfixModifierPosition) : baseClassName);
+        let classGroupId;
+        if (hasPostfixModifier) {
+            const baseClassNameWithoutPostfix = baseClassName.substring(0, maybePostfixModifierPosition);
+            classGroupId = getClassGroupId(baseClassNameWithoutPostfix);
+            const classGroupIdWithPostfix = classGroupId && postfixLookupClassGroupIds[classGroupId] ? getClassGroupId(baseClassName) : undefined;
+            if (classGroupIdWithPostfix && classGroupIdWithPostfix !== classGroupId) {
+                classGroupId = classGroupIdWithPostfix;
+                hasPostfixModifier = false;
+            }
+        } else {
+            classGroupId = getClassGroupId(baseClassName);
+        }
         if (!classGroupId) {
             if (!hasPostfixModifier) {
                 // Not a Tailwind class
@@ -475,14 +512,18 @@ const fallbackThemeArr = [];
 const fromTheme = (key)=>{
     const themeGetter = (theme)=>theme[key] || fallbackThemeArr;
     themeGetter.isThemeGetter = true;
+    themeGetter.themeKey = key;
     return themeGetter;
 };
 const arbitraryValueRegex = /^\[(?:(\w[\w-]*):)?(.+)\]$/i;
 const arbitraryVariableRegex = /^\((?:(\w[\w-]*):)?(.+)\)$/i;
-const fractionRegex = /^\d+\/\d+$/;
+const fractionRegex = /^\d+(?:\.\d+)?\/\d+(?:\.\d+)?$/;
 const tshirtUnitRegex = /^(\d+(\.\d+)?)?(xs|sm|md|lg|xl)$/;
-const lengthUnitRegex = /\d+(%|px|r?em|[sdl]?v([hwib]|min|max)|pt|pc|in|cm|mm|cap|ch|ex|r?lh|cq(w|h|i|b|min|max))|\b(calc|min|max|clamp)\(.+\)|^0$/;
-const colorFunctionRegex = /^(rgba?|hsla?|hwb|(ok)?(lab|lch)|color-mix)\(.+\)$/;
+// Includes Tailwind's `--spacing()` because Tailwind resolves it to `calc(var(--spacing) * n)` before detecting the value's type. Only a value starting with it counts: Tailwind treats an expression like `-1*--spacing(4)` outside of `calc()` as a color.
+const lengthUnitRegex = /\d+(%|px|r?em|[sdl]?v([hwib]|min|max)|pt|pc|in|cm|mm|Q|cap|ch|ex|r?lh|cq(w|h|i|b|min|max))|\b(calc|min|max|clamp)\(.+\)|^--spacing\(.+\)|^0$/;
+// Case-insensitive because CSS function names are, and includes Tailwind's `--alpha()` because it resolves to a color.
+const colorFunctionRegex = /^(rgba?|hsla?|hwb|(ok)?(lab|lch)|color-mix|color|light-dark|contrast-color|device-cmyk|--alpha)\(.+\)$/i;
+const maskPositionRegex = /^(?:_*[+-]?(?:\d|\.\d)|[\w-]+\(|_*(?:inherit|initial|revert(?:-layer)?|unset)_*$)/i;
 // Shadow always begins with x and y offset separated by underscore optionally prepended by inset
 const shadowRegex = /^(inset_)?-?((\d+)?\.?(\d+)[a-z]+|0)_-?((\d+)?\.?(\d+)[a-z]+|0)/;
 const imageRegex = /^(url|image|image-set|cross-fade|element|(repeating-)?(linear|radial|conic)-gradient)\(.+\)$/;
@@ -496,24 +537,32 @@ const isLengthOnly = (value)=>// `colorFunctionRegex` check is necessary because
     // For example, `hsl(0 0% 0%)` would be classified as a length without this check.
     // I could also use lookbehind assertion in `lengthUnitRegex` but that isn't supported widely enough.
     lengthUnitRegex.test(value) && !colorFunctionRegex.test(value);
+const isMaskPosition = (value)=>// Mask stops default to positions for variables and non-color CSS functions, including angles, so color functions need to be excluded explicitly.
+    maskPositionRegex.test(value) && !colorFunctionRegex.test(value);
 const isNever = ()=>false;
 const isShadow = (value)=>shadowRegex.test(value);
 const isImage = (value)=>imageRegex.test(value);
 const isAnyNonArbitrary = (value)=>!isArbitraryValue(value) && !isArbitraryVariable(value);
+const isNamedContainerQuery = (value)=>value.startsWith('@container') && (value[10] === '/' && value[11] !== undefined || value[11] === 's' && value[16] !== undefined && value.startsWith('-size/', 10) || value[11] === 'n' && value[18] !== undefined && value.startsWith('-normal/', 10));
 const isArbitrarySize = (value)=>getIsArbitraryValue(value, isLabelSize, isNever);
 const isArbitraryValue = (value)=>arbitraryValueRegex.test(value);
 const isArbitraryLength = (value)=>getIsArbitraryValue(value, isLabelLength, isLengthOnly);
+const isArbitraryMaskPosition = (value)=>getIsArbitraryValue(value, isLabelMaskPosition, isMaskPosition);
 const isArbitraryNumber = (value)=>getIsArbitraryValue(value, isLabelNumber, isNumber);
+const isArbitraryWeight = (value)=>getIsArbitraryValue(value, isLabelWeight, isAny);
+const isArbitraryFamilyName = (value)=>getIsArbitraryValue(value, isLabelFamilyName, isNever);
 const isArbitraryPosition = (value)=>getIsArbitraryValue(value, isLabelPosition, isNever);
 const isArbitraryImage = (value)=>getIsArbitraryValue(value, isLabelImage, isImage);
 const isArbitraryShadow = (value)=>getIsArbitraryValue(value, isLabelShadow, isShadow);
 const isArbitraryVariable = (value)=>arbitraryVariableRegex.test(value);
 const isArbitraryVariableLength = (value)=>getIsArbitraryVariable(value, isLabelLength);
+const isArbitraryVariableMaskPosition = (value)=>getIsArbitraryVariable(value, isLabelMaskPosition, true);
 const isArbitraryVariableFamilyName = (value)=>getIsArbitraryVariable(value, isLabelFamilyName);
 const isArbitraryVariablePosition = (value)=>getIsArbitraryVariable(value, isLabelPosition);
 const isArbitraryVariableSize = (value)=>getIsArbitraryVariable(value, isLabelSize);
 const isArbitraryVariableImage = (value)=>getIsArbitraryVariable(value, isLabelImage);
 const isArbitraryVariableShadow = (value)=>getIsArbitraryVariable(value, isLabelShadow, true);
+const isArbitraryVariableWeight = (value)=>getIsArbitraryVariable(value, isLabelWeight, true);
 // Helpers
 const getIsArbitraryValue = (value, testLabel, testValue)=>{
     const result = arbitraryValueRegex.exec(value);
@@ -540,15 +589,19 @@ const isLabelPosition = (label)=>label === 'position' || label === 'percentage';
 const isLabelImage = (label)=>label === 'image' || label === 'url';
 const isLabelSize = (label)=>label === 'length' || label === 'size' || label === 'bg-size';
 const isLabelLength = (label)=>label === 'length';
+const isLabelMaskPosition = (label)=>label !== 'color';
 const isLabelNumber = (label)=>label === 'number';
 const isLabelFamilyName = (label)=>label === 'family-name';
+const isLabelWeight = (label)=>label === 'number' || label === 'weight';
 const isLabelShadow = (label)=>label === 'shadow';
 const validators = /*#__PURE__*/ Object.defineProperty({
     __proto__: null,
     isAny,
     isAnyNonArbitrary,
+    isArbitraryFamilyName,
     isArbitraryImage,
     isArbitraryLength,
+    isArbitraryMaskPosition,
     isArbitraryNumber,
     isArbitraryPosition,
     isArbitraryShadow,
@@ -558,11 +611,15 @@ const validators = /*#__PURE__*/ Object.defineProperty({
     isArbitraryVariableFamilyName,
     isArbitraryVariableImage,
     isArbitraryVariableLength,
+    isArbitraryVariableMaskPosition,
     isArbitraryVariablePosition,
     isArbitraryVariableShadow,
     isArbitraryVariableSize,
+    isArbitraryVariableWeight,
+    isArbitraryWeight,
     isFraction,
     isInteger,
+    isNamedContainerQuery,
     isNumber,
     isPercent,
     isTshirtSize
@@ -728,6 +785,32 @@ const getDefaultConfig = ()=>{
             'fit',
             ...scaleUnambiguousSpacing()
         ];
+    const scaleSizingInline = ()=>[
+            themeContainer,
+            isFraction,
+            'screen',
+            'full',
+            'dvw',
+            'lvw',
+            'svw',
+            'min',
+            'max',
+            'fit',
+            ...scaleUnambiguousSpacing()
+        ];
+    const scaleSizingBlock = ()=>[
+            isFraction,
+            'screen',
+            'full',
+            'lh',
+            'dvh',
+            'lvh',
+            'svh',
+            'min',
+            'max',
+            'fit',
+            ...scaleUnambiguousSpacing()
+        ];
     const scaleColor = ()=>[
             themeColor,
             isArbitraryVariable,
@@ -816,8 +899,8 @@ const getDefaultConfig = ()=>{
     const scaleMaskImagePosition = ()=>[
             isNumber,
             isPercent,
-            isArbitraryVariablePosition,
-            isArbitraryPosition
+            isArbitraryVariableMaskPosition,
+            isArbitraryMaskPosition
         ];
     const scaleBlur = ()=>[
             // Deprecated since Tailwind CSS v4.0.0
@@ -966,12 +1049,33 @@ const getDefaultConfig = ()=>{
                 'container'
             ],
             /**
+       * Container Type
+       * @see https://tailwindcss.com/docs/responsive-design#container-queries
+       */ 'container-type': [
+                {
+                    '@container': [
+                        '',
+                        'normal',
+                        'size',
+                        isArbitraryVariable,
+                        isArbitraryValue
+                    ]
+                }
+            ],
+            /**
+       * Container Name
+       * @see https://tailwindcss.com/docs/responsive-design#named-containers
+       */ 'container-named': [
+                isNamedContainerQuery
+            ],
+            /**
        * Columns
        * @see https://tailwindcss.com/docs/columns
        */ columns: [
                 {
                     columns: [
                         isNumber,
+                        'auto',
                         isArbitraryValue,
                         isArbitraryVariable,
                         themeContainer
@@ -1059,7 +1163,12 @@ const getDefaultConfig = ()=>{
        * Screen Reader Only
        * @see https://tailwindcss.com/docs/display#screen-reader-only
        */ sr: [
-                'sr-only',
+                'sr-only'
+            ],
+            /**
+       * Not Screen Reader Only
+       * @see https://tailwindcss.com/docs/display#screen-reader-only
+       */ 'not-sr': [
                 'not-sr-only'
             ],
             /**
@@ -1179,7 +1288,7 @@ const getDefaultConfig = ()=>{
                 'sticky'
             ],
             /**
-       * Top / Right / Bottom / Left
+       * Inset
        * @see https://tailwindcss.com/docs/top-right-bottom-left
        */ inset: [
                 {
@@ -1187,7 +1296,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Right / Left
+       * Inset Inline
        * @see https://tailwindcss.com/docs/top-right-bottom-left
        */ 'inset-x': [
                 {
@@ -1195,7 +1304,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Top / Bottom
+       * Inset Block
        * @see https://tailwindcss.com/docs/top-right-bottom-left
        */ 'inset-y': [
                 {
@@ -1203,19 +1312,45 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Start
+       * Inset Inline Start
        * @see https://tailwindcss.com/docs/top-right-bottom-left
+       * @todo class group will be renamed to `inset-s` in next major release
        */ start: [
                 {
-                    start: scaleInset()
+                    'inset-s': scaleInset(),
+                    /**
+         * @deprecated since Tailwind CSS v4.2.0 in favor of `inset-s-*` utilities.
+         * @see https://github.com/tailwindlabs/tailwindcss/pull/19613
+         */ start: scaleInset()
                 }
             ],
             /**
-       * End
+       * Inset Inline End
        * @see https://tailwindcss.com/docs/top-right-bottom-left
+       * @todo class group will be renamed to `inset-e` in next major release
        */ end: [
                 {
-                    end: scaleInset()
+                    'inset-e': scaleInset(),
+                    /**
+         * @deprecated since Tailwind CSS v4.2.0 in favor of `inset-e-*` utilities.
+         * @see https://github.com/tailwindlabs/tailwindcss/pull/19613
+         */ end: scaleInset()
+                }
+            ],
+            /**
+       * Inset Block Start
+       * @see https://tailwindcss.com/docs/top-right-bottom-left
+       */ 'inset-bs': [
+                {
+                    'inset-bs': scaleInset()
+                }
+            ],
+            /**
+       * Inset Block End
+       * @see https://tailwindcss.com/docs/top-right-bottom-left
+       */ 'inset-be': [
+                {
+                    'inset-be': scaleInset()
                 }
             ],
             /**
@@ -1324,6 +1459,7 @@ const getDefaultConfig = ()=>{
                         'auto',
                         'initial',
                         'none',
+                        isArbitraryVariable,
                         isArbitraryValue
                     ]
                 }
@@ -1604,7 +1740,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Padding X
+       * Padding Inline
        * @see https://tailwindcss.com/docs/padding
        */ px: [
                 {
@@ -1612,7 +1748,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Padding Y
+       * Padding Block
        * @see https://tailwindcss.com/docs/padding
        */ py: [
                 {
@@ -1620,7 +1756,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Padding Start
+       * Padding Inline Start
        * @see https://tailwindcss.com/docs/padding
        */ ps: [
                 {
@@ -1628,11 +1764,27 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Padding End
+       * Padding Inline End
        * @see https://tailwindcss.com/docs/padding
        */ pe: [
                 {
                     pe: scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Padding Block Start
+       * @see https://tailwindcss.com/docs/padding
+       */ pbs: [
+                {
+                    pbs: scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Padding Block End
+       * @see https://tailwindcss.com/docs/padding
+       */ pbe: [
+                {
+                    pbe: scaleUnambiguousSpacing()
                 }
             ],
             /**
@@ -1676,7 +1828,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Margin X
+       * Margin Inline
        * @see https://tailwindcss.com/docs/margin
        */ mx: [
                 {
@@ -1684,7 +1836,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Margin Y
+       * Margin Block
        * @see https://tailwindcss.com/docs/margin
        */ my: [
                 {
@@ -1692,7 +1844,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Margin Start
+       * Margin Inline Start
        * @see https://tailwindcss.com/docs/margin
        */ ms: [
                 {
@@ -1700,11 +1852,27 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Margin End
+       * Margin Inline End
        * @see https://tailwindcss.com/docs/margin
        */ me: [
                 {
                     me: scaleMargin()
+                }
+            ],
+            /**
+       * Margin Block Start
+       * @see https://tailwindcss.com/docs/margin
+       */ mbs: [
+                {
+                    mbs: scaleMargin()
+                }
+            ],
+            /**
+       * Margin Block End
+       * @see https://tailwindcss.com/docs/margin
+       */ mbe: [
+                {
+                    mbe: scaleMargin()
                 }
             ],
             /**
@@ -1776,6 +1944,72 @@ const getDefaultConfig = ()=>{
        */ size: [
                 {
                     size: scaleSizing()
+                }
+            ],
+            /**
+       * Inline Size
+       * @see https://tailwindcss.com/docs/inline-size
+       */ 'inline-size': [
+                {
+                    inline: [
+                        'auto',
+                        ...scaleSizingInline()
+                    ]
+                }
+            ],
+            /**
+       * Min-Inline Size
+       * @see https://tailwindcss.com/docs/min-inline-size
+       */ 'min-inline-size': [
+                {
+                    'min-inline': [
+                        'auto',
+                        ...scaleSizingInline()
+                    ]
+                }
+            ],
+            /**
+       * Max-Inline Size
+       * @see https://tailwindcss.com/docs/max-inline-size
+       */ 'max-inline-size': [
+                {
+                    'max-inline': [
+                        'none',
+                        ...scaleSizingInline()
+                    ]
+                }
+            ],
+            /**
+       * Block Size
+       * @see https://tailwindcss.com/docs/block-size
+       */ 'block-size': [
+                {
+                    block: [
+                        'auto',
+                        ...scaleSizingBlock()
+                    ]
+                }
+            ],
+            /**
+       * Min-Block Size
+       * @see https://tailwindcss.com/docs/min-block-size
+       */ 'min-block-size': [
+                {
+                    'min-block': [
+                        'auto',
+                        ...scaleSizingBlock()
+                    ]
+                }
+            ],
+            /**
+       * Max-Block Size
+       * @see https://tailwindcss.com/docs/max-block-size
+       */ 'max-block-size': [
+                {
+                    'max-block': [
+                        'none',
+                        ...scaleSizingBlock()
+                    ]
                 }
             ],
             /**
@@ -1855,6 +2089,7 @@ const getDefaultConfig = ()=>{
                     'max-h': [
                         'screen',
                         'lh',
+                        'none',
                         ...scaleSizing()
                     ]
                 }
@@ -1896,8 +2131,8 @@ const getDefaultConfig = ()=>{
                 {
                     font: [
                         themeFontWeight,
-                        isArbitraryVariable,
-                        isArbitraryNumber
+                        isArbitraryVariableWeight,
+                        isArbitraryWeight
                     ]
                 }
             ],
@@ -1928,8 +2163,18 @@ const getDefaultConfig = ()=>{
                 {
                     font: [
                         isArbitraryVariableFamilyName,
-                        isArbitraryValue,
+                        isArbitraryFamilyName,
                         themeFont
+                    ]
+                }
+            ],
+            /**
+       * Font Feature Settings
+       * @see https://tailwindcss.com/docs/font-feature-settings
+       */ 'font-features': [
+                {
+                    'font-features': [
+                        isArbitraryValue
                     ]
                 }
             ],
@@ -1993,7 +2238,7 @@ const getDefaultConfig = ()=>{
                         isNumber,
                         'none',
                         isArbitraryVariable,
-                        isArbitraryNumber
+                        isArbitraryValue
                     ]
                 }
             ],
@@ -2003,6 +2248,7 @@ const getDefaultConfig = ()=>{
        */ leading: [
                 {
                     leading: [
+                        'none',
                         /** Deprecated since Tailwind CSS v4.0.0. @see https://github.com/tailwindlabs/tailwindcss.com/issues/2027#issuecomment-2620152757 */ themeLeading,
                         ...scaleUnambiguousSpacing()
                     ]
@@ -2106,7 +2352,8 @@ const getDefaultConfig = ()=>{
                         isNumber,
                         'from-font',
                         'auto',
-                        isArbitraryVariable,
+                        isArbitraryVariableLength,
+                        isArbitraryVariablePosition,
                         isArbitraryLength
                     ]
                 }
@@ -2168,6 +2415,18 @@ const getDefaultConfig = ()=>{
        */ indent: [
                 {
                     indent: scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Tab Size
+       * @see https://tailwindcss.com/docs/tab-size
+       */ 'tab-size': [
+                {
+                    tab: [
+                        isInteger,
+                        isArbitraryVariable,
+                        isArbitraryValue
+                    ]
                 }
             ],
             /**
@@ -2348,6 +2607,7 @@ const getDefaultConfig = ()=>{
                                 isArbitraryValue
                             ],
                             conic: [
+                                '',
                                 isInteger,
                                 isArbitraryVariable,
                                 isArbitraryValue
@@ -2546,7 +2806,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Width X
+       * Border Width Inline
        * @see https://tailwindcss.com/docs/border-width
        */ 'border-w-x': [
                 {
@@ -2554,7 +2814,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Width Y
+       * Border Width Block
        * @see https://tailwindcss.com/docs/border-width
        */ 'border-w-y': [
                 {
@@ -2562,7 +2822,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Width Start
+       * Border Width Inline Start
        * @see https://tailwindcss.com/docs/border-width
        */ 'border-w-s': [
                 {
@@ -2570,11 +2830,27 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Width End
+       * Border Width Inline End
        * @see https://tailwindcss.com/docs/border-width
        */ 'border-w-e': [
                 {
                     'border-e': scaleBorderWidth()
+                }
+            ],
+            /**
+       * Border Width Block Start
+       * @see https://tailwindcss.com/docs/border-width
+       */ 'border-w-bs': [
+                {
+                    'border-bs': scaleBorderWidth()
+                }
+            ],
+            /**
+       * Border Width Block End
+       * @see https://tailwindcss.com/docs/border-width
+       */ 'border-w-be': [
+                {
+                    'border-be': scaleBorderWidth()
                 }
             ],
             /**
@@ -2670,7 +2946,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Color X
+       * Border Color Inline
        * @see https://tailwindcss.com/docs/border-color
        */ 'border-color-x': [
                 {
@@ -2678,7 +2954,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Color Y
+       * Border Color Block
        * @see https://tailwindcss.com/docs/border-color
        */ 'border-color-y': [
                 {
@@ -2686,7 +2962,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Color S
+       * Border Color Inline Start
        * @see https://tailwindcss.com/docs/border-color
        */ 'border-color-s': [
                 {
@@ -2694,11 +2970,27 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Border Color E
+       * Border Color Inline End
        * @see https://tailwindcss.com/docs/border-color
        */ 'border-color-e': [
                 {
                     'border-e': scaleColor()
+                }
+            ],
+            /**
+       * Border Color Block Start
+       * @see https://tailwindcss.com/docs/border-color
+       */ 'border-color-bs': [
+                {
+                    'border-bs': scaleColor()
+                }
+            ],
+            /**
+       * Border Color Block End
+       * @see https://tailwindcss.com/docs/border-color
+       */ 'border-color-be': [
+                {
+                    'border-be': scaleColor()
                 }
             ],
             /**
@@ -2797,6 +3089,8 @@ const getDefaultConfig = ()=>{
                     shadow: [
                         // Deprecated since Tailwind CSS v4.0.0
                         '',
+                        // Deprecated since Tailwind CSS v4.0.0
+                        'inner',
                         'none',
                         themeShadow,
                         isArbitraryVariableShadow,
@@ -3158,7 +3452,7 @@ const getDefaultConfig = ()=>{
             ],
             'mask-image-radial-shape': [
                 {
-                    'mask-radial': [
+                    mask: [
                         'circle',
                         'ellipse'
                     ]
@@ -3886,6 +4180,18 @@ const getDefaultConfig = ()=>{
        */ 'translate-none': [
                 'translate-none'
             ],
+            /**
+       * Zoom
+       * @see https://tailwindcss.com/docs/zoom
+       */ zoom: [
+                {
+                    zoom: [
+                        isInteger,
+                        isArbitraryVariable,
+                        isArbitraryValue
+                    ]
+                }
+            ],
             // ---------------------
             // --- Interactivity ---
             // ---------------------
@@ -4025,6 +4331,46 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
+       * Scrollbar Thumb Color
+       * @see https://tailwindcss.com/docs/scrollbar-color
+       */ 'scrollbar-thumb-color': [
+                {
+                    'scrollbar-thumb': scaleColor()
+                }
+            ],
+            /**
+       * Scrollbar Track Color
+       * @see https://tailwindcss.com/docs/scrollbar-color
+       */ 'scrollbar-track-color': [
+                {
+                    'scrollbar-track': scaleColor()
+                }
+            ],
+            /**
+       * Scrollbar Gutter
+       * @see https://tailwindcss.com/docs/scrollbar-gutter
+       */ 'scrollbar-gutter': [
+                {
+                    'scrollbar-gutter': [
+                        'auto',
+                        'stable',
+                        'both'
+                    ]
+                }
+            ],
+            /**
+       * Scrollbar Width
+       * @see https://tailwindcss.com/docs/scrollbar-width
+       */ 'scrollbar-w': [
+                {
+                    scrollbar: [
+                        'auto',
+                        'thin',
+                        'none'
+                    ]
+                }
+            ],
+            /**
        * Scroll Margin
        * @see https://tailwindcss.com/docs/scroll-margin
        */ 'scroll-m': [
@@ -4033,7 +4379,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Margin X
+       * Scroll Margin Inline
        * @see https://tailwindcss.com/docs/scroll-margin
        */ 'scroll-mx': [
                 {
@@ -4041,7 +4387,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Margin Y
+       * Scroll Margin Block
        * @see https://tailwindcss.com/docs/scroll-margin
        */ 'scroll-my': [
                 {
@@ -4049,7 +4395,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Margin Start
+       * Scroll Margin Inline Start
        * @see https://tailwindcss.com/docs/scroll-margin
        */ 'scroll-ms': [
                 {
@@ -4057,11 +4403,27 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Margin End
+       * Scroll Margin Inline End
        * @see https://tailwindcss.com/docs/scroll-margin
        */ 'scroll-me': [
                 {
                     'scroll-me': scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Scroll Margin Block Start
+       * @see https://tailwindcss.com/docs/scroll-margin
+       */ 'scroll-mbs': [
+                {
+                    'scroll-mbs': scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Scroll Margin Block End
+       * @see https://tailwindcss.com/docs/scroll-margin
+       */ 'scroll-mbe': [
+                {
+                    'scroll-mbe': scaleUnambiguousSpacing()
                 }
             ],
             /**
@@ -4105,7 +4467,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Padding X
+       * Scroll Padding Inline
        * @see https://tailwindcss.com/docs/scroll-padding
        */ 'scroll-px': [
                 {
@@ -4113,7 +4475,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Padding Y
+       * Scroll Padding Block
        * @see https://tailwindcss.com/docs/scroll-padding
        */ 'scroll-py': [
                 {
@@ -4121,7 +4483,7 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Padding Start
+       * Scroll Padding Inline Start
        * @see https://tailwindcss.com/docs/scroll-padding
        */ 'scroll-ps': [
                 {
@@ -4129,11 +4491,27 @@ const getDefaultConfig = ()=>{
                 }
             ],
             /**
-       * Scroll Padding End
+       * Scroll Padding Inline End
        * @see https://tailwindcss.com/docs/scroll-padding
        */ 'scroll-pe': [
                 {
                     'scroll-pe': scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Scroll Padding Block Start
+       * @see https://tailwindcss.com/docs/scroll-padding
+       */ 'scroll-pbs': [
+                {
+                    'scroll-pbs': scaleUnambiguousSpacing()
+                }
+            ],
+            /**
+       * Scroll Padding Block End
+       * @see https://tailwindcss.com/docs/scroll-padding
+       */ 'scroll-pbe': [
+                {
+                    'scroll-pbe': scaleUnambiguousSpacing()
                 }
             ],
             /**
@@ -4340,6 +4718,9 @@ const getDefaultConfig = ()=>{
             ]
         },
         conflictingClassGroups: {
+            'container-named': [
+                'container-type'
+            ],
             overflow: [
                 'overflow-x',
                 'overflow-y'
@@ -4351,6 +4732,8 @@ const getDefaultConfig = ()=>{
             inset: [
                 'inset-x',
                 'inset-y',
+                'inset-bs',
+                'inset-be',
                 'start',
                 'end',
                 'top',
@@ -4359,10 +4742,14 @@ const getDefaultConfig = ()=>{
                 'left'
             ],
             'inset-x': [
+                'start',
+                'end',
                 'right',
                 'left'
             ],
             'inset-y': [
+                'inset-bs',
+                'inset-be',
                 'top',
                 'bottom'
             ],
@@ -4375,21 +4762,39 @@ const getDefaultConfig = ()=>{
                 'gap-x',
                 'gap-y'
             ],
+            'place-content': [
+                'align-content',
+                'justify-content'
+            ],
+            'place-items': [
+                'align-items',
+                'justify-items'
+            ],
+            'place-self': [
+                'align-self',
+                'justify-self'
+            ],
             p: [
                 'px',
                 'py',
                 'ps',
                 'pe',
+                'pbs',
+                'pbe',
                 'pt',
                 'pr',
                 'pb',
                 'pl'
             ],
             px: [
+                'ps',
+                'pe',
                 'pr',
                 'pl'
             ],
             py: [
+                'pbs',
+                'pbe',
                 'pt',
                 'pb'
             ],
@@ -4398,16 +4803,22 @@ const getDefaultConfig = ()=>{
                 'my',
                 'ms',
                 'me',
+                'mbs',
+                'mbe',
                 'mt',
                 'mr',
                 'mb',
                 'ml'
             ],
             mx: [
+                'ms',
+                'me',
                 'mr',
                 'ml'
             ],
             my: [
+                'mbs',
+                'mbe',
                 'mt',
                 'mb'
             ],
@@ -4415,6 +4826,7 @@ const getDefaultConfig = ()=>{
                 'w',
                 'h'
             ],
+            // Kept for compatibility although Tailwind CSS v4 doesn't need it: font sizes without a line-height modifier don't override an earlier `leading-*` class (see `conflictingClassGroupModifiers` below). Removing it in v3.7.1 changed merge results that projects relied on, so it was restored and stays until the next major version. Overriding it with an empty array opts into the Tailwind CSS v4 behavior, see the configuration docs.
             'font-size': [
                 'leading'
             ],
@@ -4443,6 +4855,45 @@ const getDefaultConfig = ()=>{
             'line-clamp': [
                 'display',
                 'overflow'
+            ],
+            // Tailwind emits these utilities after `sr-only`, so keeping an earlier `relative` or `p-4` undoes the hide. Removing them is safe because `not-sr-only` resets the same properties when the element is revealed.
+            // Border width and min/max sizes stay independent because `not-sr-only` doesn't reset them, so they still apply once the element is revealed. While hidden they don't undo the hide: the element is absolutely positioned and clipped away.
+            // `not-sr-only` only conflicts with `sr-only`: Tailwind emits these utilities after it too, so an earlier `relative` or `p-4` is meant to apply once the element is visible.
+            sr: [
+                'not-sr',
+                'position',
+                'size',
+                'w',
+                'h',
+                'p',
+                'px',
+                'py',
+                'ps',
+                'pe',
+                'pbs',
+                'pbe',
+                'pt',
+                'pr',
+                'pb',
+                'pl',
+                'm',
+                'mx',
+                'my',
+                'ms',
+                'me',
+                'mbs',
+                'mbe',
+                'mt',
+                'mr',
+                'mb',
+                'ml',
+                'overflow',
+                'overflow-x',
+                'overflow-y',
+                'whitespace'
+            ],
+            'not-sr': [
+                'sr'
             ],
             rounded: [
                 'rounded-s',
@@ -4493,16 +4944,22 @@ const getDefaultConfig = ()=>{
                 'border-w-y',
                 'border-w-s',
                 'border-w-e',
+                'border-w-bs',
+                'border-w-be',
                 'border-w-t',
                 'border-w-r',
                 'border-w-b',
                 'border-w-l'
             ],
             'border-w-x': [
+                'border-w-s',
+                'border-w-e',
                 'border-w-r',
                 'border-w-l'
             ],
             'border-w-y': [
+                'border-w-bs',
+                'border-w-be',
                 'border-w-t',
                 'border-w-b'
             ],
@@ -4511,18 +4968,56 @@ const getDefaultConfig = ()=>{
                 'border-color-y',
                 'border-color-s',
                 'border-color-e',
+                'border-color-bs',
+                'border-color-be',
                 'border-color-t',
                 'border-color-r',
                 'border-color-b',
                 'border-color-l'
             ],
             'border-color-x': [
+                'border-color-s',
+                'border-color-e',
                 'border-color-r',
                 'border-color-l'
             ],
             'border-color-y': [
+                'border-color-bs',
+                'border-color-be',
                 'border-color-t',
                 'border-color-b'
+            ],
+            'mask-image-x-from-pos': [
+                'mask-image-r-from-pos',
+                'mask-image-l-from-pos'
+            ],
+            'mask-image-x-to-pos': [
+                'mask-image-r-to-pos',
+                'mask-image-l-to-pos'
+            ],
+            'mask-image-x-from-color': [
+                'mask-image-r-from-color',
+                'mask-image-l-from-color'
+            ],
+            'mask-image-x-to-color': [
+                'mask-image-r-to-color',
+                'mask-image-l-to-color'
+            ],
+            'mask-image-y-from-pos': [
+                'mask-image-t-from-pos',
+                'mask-image-b-from-pos'
+            ],
+            'mask-image-y-to-pos': [
+                'mask-image-t-to-pos',
+                'mask-image-b-to-pos'
+            ],
+            'mask-image-y-from-color': [
+                'mask-image-t-from-color',
+                'mask-image-b-from-color'
+            ],
+            'mask-image-y-to-color': [
+                'mask-image-t-to-color',
+                'mask-image-b-to-color'
             ],
             translate: [
                 'translate-x',
@@ -4540,16 +5035,22 @@ const getDefaultConfig = ()=>{
                 'scroll-my',
                 'scroll-ms',
                 'scroll-me',
+                'scroll-mbs',
+                'scroll-mbe',
                 'scroll-mt',
                 'scroll-mr',
                 'scroll-mb',
                 'scroll-ml'
             ],
             'scroll-mx': [
+                'scroll-ms',
+                'scroll-me',
                 'scroll-mr',
                 'scroll-ml'
             ],
             'scroll-my': [
+                'scroll-mbs',
+                'scroll-mbe',
                 'scroll-mt',
                 'scroll-mb'
             ],
@@ -4558,16 +5059,22 @@ const getDefaultConfig = ()=>{
                 'scroll-py',
                 'scroll-ps',
                 'scroll-pe',
+                'scroll-pbs',
+                'scroll-pbe',
                 'scroll-pt',
                 'scroll-pr',
                 'scroll-pb',
                 'scroll-pl'
             ],
             'scroll-px': [
+                'scroll-ps',
+                'scroll-pe',
                 'scroll-pr',
                 'scroll-pl'
             ],
             'scroll-py': [
+                'scroll-pbs',
+                'scroll-pbe',
                 'scroll-pt',
                 'scroll-pb'
             ],
@@ -4587,10 +5094,14 @@ const getDefaultConfig = ()=>{
             ]
         },
         conflictingClassGroupModifiers: {
+            // Only a font size with a line-height modifier like `text-lg/7` sets `line-height` directly. Without a modifier, font sizes don't conflict with `leading-*` in Tailwind CSS v4: arbitrary ones only set `font-size`, and the theme ones set `line-height: var(--tw-leading, …)`, so an earlier `leading-*` keeps applying. This entry is what's left when the `font-size` conflict in `conflictingClassGroups` is removed.
             'font-size': [
                 'leading'
             ]
         },
+        postfixLookupClassGroups: [
+            'container-type'
+        ],
         orderSensitiveModifiers: [
             '*',
             '**',
@@ -4618,11 +5129,13 @@ const getDefaultConfig = ()=>{
     overrideConfigProperties(baseConfig.classGroups, override.classGroups);
     overrideConfigProperties(baseConfig.conflictingClassGroups, override.conflictingClassGroups);
     overrideConfigProperties(baseConfig.conflictingClassGroupModifiers, override.conflictingClassGroupModifiers);
+    overrideProperty(baseConfig, 'postfixLookupClassGroups', override.postfixLookupClassGroups);
     overrideProperty(baseConfig, 'orderSensitiveModifiers', override.orderSensitiveModifiers);
     mergeConfigProperties(baseConfig.theme, extend.theme);
     mergeConfigProperties(baseConfig.classGroups, extend.classGroups);
     mergeConfigProperties(baseConfig.conflictingClassGroups, extend.conflictingClassGroups);
     mergeConfigProperties(baseConfig.conflictingClassGroupModifiers, extend.conflictingClassGroupModifiers);
+    mergeArrayProperties(baseConfig, extend, 'postfixLookupClassGroups');
     mergeArrayProperties(baseConfig, extend, 'orderSensitiveModifiers');
     return baseConfig;
 };
